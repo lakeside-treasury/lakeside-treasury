@@ -181,6 +181,9 @@ input.amt { width: 7.5rem; text-align: right; font-variant-numeric: tabular-nums
 input.amt.bad { border-color: var(--bad); background: var(--bad-bg); }
 .field { display: flex; flex-direction: column; }
 code { font-size: .88em; background: var(--info-bg); padding: .05rem .3rem; border-radius: 4px; }
+.ledger td.corr, input.amt.corr { background-image: linear-gradient(var(--lake-soft), var(--lake-soft)); box-shadow: inset 3px 0 0 var(--lake); }
+.ledger td.corr { cursor: help; }
+input.amt.edited { border-color: var(--lake); }
 .inline-confirm { display: inline-flex; gap: 6px; align-items: center; font-size: .85rem; }
 @media (max-width: 600px) {
   .pace-row { grid-template-columns: 90px 1fr 48px; }
@@ -222,7 +225,7 @@ code { font-size: .88em; background: var(--info-bg); padding: .05rem .3rem; bord
     <div class="yeartabs" id="yearTabs" role="group" aria-label="Fiscal year"></div>
     <div class="legend">
       <span class="chip over">Over budget</span><span class="chip ahead">Ahead of / behind pace</span><span class="chip met">Income budget met</span>
-      <span>Each month shows the year-to-date actual, the percentage of the annual budget, and the change since the prior statement.</span>
+      <span class="chip" style="box-shadow:inset 3px 0 0 var(--lake);background:var(--lake-soft);color:var(--lake)">Corrected by the treasurer</span><span>Each month shows the year-to-date actual, the percentage of the annual budget, and the change since the prior statement.</span>
     </div>
     <div class="tablewrap"><table class="ledger" id="ledgerTable"></table></div>
     <section class="stack hidden" id="bSummWrap">
@@ -622,7 +625,7 @@ const LakesideCore = (() => {
           const pr = prevS ? prevS[sec].find((x) => x.name === name) : null;
           const ytd = r ? r.actual : null;
           const b = r ? r.budget : budget;
-          return { ytd, budget: b, pct: b ? (ytd || 0) / b : null, delta: s.fyMonth === 1 ? ytd : (prevS ? (ytd || 0) - ((pr && pr.actual) || 0) : null), assess: r ? assessLine(sec, r, s.fyMonth) : null };
+          return { corrected: r && r.corrected && r.corrected.actual ? r.corrected.actual.original : undefined, ytd, budget: b, pct: b ? (ytd || 0) / b : null, delta: s.fyMonth === 1 ? ytd : (prevS ? (ytd || 0) - ((pr && pr.actual) || 0) : null), assess: r ? assessLine(sec, r, s.fyMonth) : null };
         });
         rows[sec].push({ name, budget, cells });
       }
@@ -631,12 +634,68 @@ const LakesideCore = (() => {
     const accounts = [];
     for (const s of sts) for (const a of (s.banks[0] ? s.banks[0].accounts : [])) if (!accounts.includes(a.name)) accounts.push(a.name);
     const banks = accounts.map((name) => ({ name, cells: sts.map((s) => { const a = s.banks[0] && s.banks[0].accounts.find((x) => x.name === name); return a ? a.value : null; }) }));
+    banks.forEach((b) => { b.corrected = sts.map((s) => { const a = s.banks[0] && s.banks[0].accounts.find((x) => x.name === b.name); return a && a.corrected ? a.corrected.original : undefined; }); });
     const nonOpNames = [];
     for (const s of sts) for (const r of s.nonOp.rows) if (!nonOpNames.includes(r.name)) nonOpNames.push(r.name);
     const nonOp = nonOpNames.map((name) => ({ name, cells: sts.map((s) => { const i = s.nonOp.years.indexOf(s.fy); const r = s.nonOp.rows.find((x) => x.name === name); return r ? r.values[i >= 0 ? i : 0] : null; }) }));
     return { fy, statements: sts, rows, totals, banks, nonOp };
   }
 
+
+
+  // ---------- treasurer corrections ----------
+  // s.corrections: [{ sec: 'income'|'expense'|'bank', name, field: 'actual'|'budget'|'priorActual'|'priorBudget'|'value', original, value, reason, at }]
+  const FIELD_LABEL = { actual: 'YTD actual', budget: 'annual budget', priorActual: 'prior-year YTD', priorBudget: 'prior-year budget', value: 'balance' };
+  function applyCorrections(s) {
+    const cs = s.corrections || [];
+    if (!cs.length) return s;
+    const c = JSON.parse(JSON.stringify(s));
+    const applied = [];
+    const touched = { income: new Set(), expense: new Set() };
+    for (const k of cs) {
+      if (k.sec === 'bank') {
+        const a = c.banks[0] && c.banks[0].accounts.find((x) => x.name === k.name);
+        if (a) { a.value = k.value; a.corrected = { original: k.original }; applied.push(k); }
+        continue;
+      }
+      const r = c[k.sec] && c[k.sec].find((x) => x.name === k.name);
+      if (!r || !(k.field in FIELD_LABEL)) continue;
+      r[k.field] = k.value;
+      r.corrected = r.corrected || {};
+      r.corrected[k.field] = { original: k.original };
+      touched[k.sec].add(k.field);
+      applied.push(k);
+    }
+    for (const sec of ['income', 'expense']) for (const r of c[sec]) if (r.corrected && r.actual != null && r.budget != null) r.variance = r.actual - r.budget;
+    const T = c.totals;
+    for (const sec of ['income', 'expense']) {
+      for (const f of touched[sec]) T[sec][f] = sumSec(c[sec], f);
+      if (touched[sec].size) T[sec].variance = (T[sec].actual || 0) - (T[sec].budget || 0);
+    }
+    if (T.net && (touched.income.size || touched.expense.size)) {
+      for (const f of ['actual', 'budget', 'priorActual', 'priorBudget']) if (touched.income.has(f) || touched.expense.has(f)) T.net[f] = (T.income[f] || 0) - (T.expense[f] || 0);
+      T.net.variance = (T.net.actual || 0) - (T.net.budget || 0);
+    }
+    const fixedNames = new Set(applied.map((k) => k.name));
+    c.warnings = (c.warnings || []).filter((w) => {
+      if ((w.code === 'sum' || w.code === 'net') && (touched.income.size || touched.expense.size)) return false;
+      if (w.code === 'variance' && [...fixedNames].some((n) => w.msg.startsWith(n + ':'))) return false;
+      return true;
+    });
+    c.warnings.push(...applied.map((k) => ({ level: 'info', code: 'corrected', msg: `Corrected by the treasurer: ${k.name} ${FIELD_LABEL[k.field]} ${money(k.original)} → ${money(k.value)}${k.reason ? ` (${k.reason})` : ''}.` })));
+    return c;
+  }
+  // When a fresh PDF replaces a month, keep only corrections whose typo is still there.
+  function carryCorrections(oldS, newS) {
+    const keep = [], dropped = [];
+    for (const k of oldS.corrections || []) {
+      let cur;
+      if (k.sec === 'bank') { const a = newS.banks[0] && newS.banks[0].accounts.find((x) => x.name === k.name); cur = a ? a.value : undefined; }
+      else { const r = newS[k.sec] && newS[k.sec].find((x) => x.name === k.name); cur = r ? r[k.field] : undefined; }
+      if (cur === k.original) keep.push(k); else dropped.push({ ...k, nowShows: cur });
+    }
+    return { keep, dropped };
+  }
 
   // ---------- approved budgets ----------
   const priorFyOf = (fy) => { const [a, b] = fy.split('-').map(Number); return `${a - 1}-${b - 1}`; };
@@ -718,7 +777,7 @@ const LakesideCore = (() => {
     return { fy, rows: out, latest, prevFull, hasStatements: sts.length > 0 };
   }
 
-  return { withBudgets, budgetWorksheet, priorFyOf, nextFyOf, parseStatement, groupLines, buildBrief, briefToText, yearModel, fiscalYears, assessLine, money, pct, fmtDate, STATUS_LABEL, prevStatement, bankTotal, MON_SHORT };
+  return { applyCorrections, carryCorrections, FIELD_LABEL, withBudgets, budgetWorksheet, priorFyOf, nextFyOf, parseStatement, groupLines, buildBrief, briefToText, yearModel, fiscalYears, assessLine, money, pct, fmtDate, STATUS_LABEL, prevStatement, bankTotal, MON_SHORT };
 })();
 if (typeof module !== 'undefined') module.exports = LakesideCore;
 
@@ -776,7 +835,7 @@ function ledgerHTML(statements, fy, opts = {}) {
   const head2 = `<tr>${sts.map(() => `<th class="n first">YTD</th><th class="n">% bud.</th><th class="n">Change</th>`).join('')}</tr>`;
   const cellsFor = (cells) => cells.map((c) => {
     const cls = c.assess && ['over', 'ahead', 'behind', 'met'].includes(c.assess.status) ? 'c-' + c.assess.status : '';
-    return `<td class="n first">${money(c.ytd)}</td><td class="n ${cls}">${pct(c.pct)}</td><td class="n">${c.delta == null ? '—' : money(c.delta, { plus: true })}</td>`;
+    return `<td class="n first ${c.corrected !== undefined ? 'corr' : ''}" ${c.corrected !== undefined ? `title="Corrected by the treasurer; the statement showed ${money(c.corrected)}"` : ''}>${money(c.ytd)}</td><td class="n ${cls}">${pct(c.pct)}</td><td class="n">${c.delta == null ? '—' : money(c.delta, { plus: true })}</td>`;
   }).join('');
   const totRow = (label, key) => {
     const t = m.totals.find((x) => x.key === key).cells;
@@ -786,7 +845,7 @@ function ledgerHTML(statements, fy, opts = {}) {
   const span = 2 + sts.length * 3;
   const secRow = (t) => `<tr class="sec"><td class="name">${t}</td><td colspan="${span - 1}"></td></tr>`;
   const lineRows = (rows) => rows.map((r) => `<tr><td class="name">${esc(r.name)}</td><td class="n">${money(r.budget)}</td>${cellsFor(r.cells)}</tr>`).join('');
-  const simpleRows = (rows) => rows.map((r) => `<tr><td class="name">${esc(r.name)}</td><td class="n"></td>${r.cells.map((v) => `<td class="n first">${money(v)}</td><td></td><td></td>`).join('')}</tr>`).join('');
+  const simpleRows = (rows) => rows.map((r) => `<tr><td class="name">${esc(r.name)}</td><td class="n"></td>${r.cells.map((v, i) => { const was = r.corrected ? r.corrected[i] : undefined; return `<td class="n first ${was !== undefined ? 'corr' : ''}" ${was !== undefined ? `title="Corrected by the treasurer; the statement showed ${money(was)}"` : ''}>${money(v)}</td><td></td><td></td>`; }).join('')}</tr>`).join('');
   const bankTot = `<tr class="tot"><td class="name">Total cash</td><td></td>${sts.map((s) => `<td class="n first">${money(C.bankTotal(s.banks[0]))}</td><td></td><td></td>`).join('')}</tr>`;
   return `<thead>${head1}${head2}</thead><tbody>
     ${secRow('Operating income')}${lineRows(m.rows.income)}${totRow('Total income', 'income')}
@@ -797,13 +856,13 @@ function ledgerHTML(statements, fy, opts = {}) {
 }
 
 function longRows(statements, opts = {}) {
-  const rows = [['Period end', 'Fiscal year', 'FY month', 'Section', 'Line item', 'YTD actual', 'Annual budget', 'Variance', 'Prior-year YTD', 'Prior-year budget', 'Change since prior statement']];
+  const rows = [['Period end', 'Fiscal year', 'FY month', 'Section', 'Line item', 'YTD actual', 'Annual budget', 'Variance', 'Prior-year YTD', 'Prior-year budget', 'Change since prior statement', 'Statement showed (if corrected)']];
   for (const s of statements) {
     const prev = C.prevStatement(statements, s);
     for (const sec of ['income', 'expense']) for (const r of s[sec]) {
       const p = prev ? (prev[sec].find((x) => x.name === r.name) || {}).actual || 0 : 0;
       const delta = s.fyMonth === 1 ? r.actual : prev ? (r.actual || 0) - p : null;
-      rows.push([s.periodEnd, s.fy, s.fyMonth, sec === 'income' ? 'Operating income' : 'Operating expenses', r.name, r.actual, r.budget, r.variance, r.priorActual, r.priorBudget, delta]);
+      rows.push([s.periodEnd, s.fy, s.fyMonth, sec === 'income' ? 'Operating income' : 'Operating expenses', r.name, r.actual, r.budget, r.variance, r.priorActual, r.priorBudget, delta, r.corrected && r.corrected.actual ? r.corrected.actual.original : null]);
     }
     for (const [k, lbl] of [['income', 'Total Income'], ['expense', 'Total Expenses'], ['net', 'Net Operating Income (Loss)']]) { const t = s.totals[k]; if (t) rows.push([s.periodEnd, s.fy, s.fyMonth, 'Totals', lbl, t.actual, t.budget, t.variance, t.priorActual, t.priorBudget, null]); }
     const ci = Math.max(0, s.nonOp.years.indexOf(s.fy));
@@ -838,11 +897,12 @@ async function buildWorkbook(statements, opts = {}) {
     let r = 5;
     const secHead = (t) => { const row = ws.getRow(r++); row.getCell(1).value = t; row.getCell(1).font = { bold: true }; for (let c = 1; c <= 2 + sts.length * 3; c++) fill(row.getCell(c), FILLS.sec); };
     const prevIdx = (i) => sts.findIndex((x) => x.fyMonth === sts[i].fyMonth - 1);
-    const writeLine = (name, budget, vals, assess) => {
+    const writeLine = (name, budget, vals, assess, corr) => {
       const row = ws.getRow(r); row.getCell(1).value = name; row.getCell(2).value = budget; row.getCell(2).numFmt = NUM;
       vals.forEach((v, i) => {
         const c = 3 + i * 3, L = col(c - 1);
         row.getCell(c).value = v; row.getCell(c).numFmt = NUM;
+        if (corr && corr[i] !== undefined) { row.getCell(c).note = `Corrected by the treasurer. The bookkeeper's statement showed ${corr[i]}.`; fill(row.getCell(c), 'FFE8E0F5'); }
         const pc = row.getCell(c + 1); pc.value = { formula: `IFERROR(${L}${r}/$B${r},"N/A")`, result: budget ? (v || 0) / budget : 'N/A' }; pc.numFmt = PCT;
         const a = assess && assess[i]; if (a && FILLS[a.status]) fill(pc, FILLS[a.status]);
         const pi = prevIdx(i); const dc = row.getCell(c + 2);
@@ -854,7 +914,7 @@ async function buildWorkbook(statements, opts = {}) {
       return r++;
     };
     secHead('Operating Income');
-    const i0 = r; m.rows.income.forEach((x) => writeLine(x.name, x.budget, x.cells.map((c) => c.ytd), x.cells.map((c) => c.assess))); const i1 = r - 1;
+    const i0 = r; m.rows.income.forEach((x) => writeLine(x.name, x.budget, x.cells.map((c) => c.ytd), x.cells.map((c) => c.assess), x.cells.map((c) => c.corrected))); const i1 = r - 1;
     const totInc = r; const writeTotal = (label, a, b, resultKey) => {
       const row = ws.getRow(r); row.getCell(1).value = label; row.font = { bold: true };
       const tb = (sts[sts.length - 1].totals[resultKey] || {}).budget;
@@ -870,7 +930,7 @@ async function buildWorkbook(statements, opts = {}) {
     };
     writeTotal('Total Income', i0, i1, 'income');
     r++; secHead('Operating Expenses');
-    const e0 = r; m.rows.expense.forEach((x) => writeLine(x.name, x.budget, x.cells.map((c) => c.ytd), x.cells.map((c) => c.assess))); const e1 = r - 1;
+    const e0 = r; m.rows.expense.forEach((x) => writeLine(x.name, x.budget, x.cells.map((c) => c.ytd), x.cells.map((c) => c.assess), x.cells.map((c) => c.corrected))); const e1 = r - 1;
     const totExp = writeTotal('Total Expenses', e0, e1, 'expense');
     r++;
     { const row = ws.getRow(r); row.getCell(1).value = 'Net Operating Income (Loss)'; row.font = { bold: true };
@@ -897,8 +957,8 @@ async function buildWorkbook(statements, opts = {}) {
   // Long data
   const wsl = wb.addWorksheet('All statement lines', { views: [{ state: 'frozen', ySplit: 1 }] });
   longRows(statements, opts).forEach((row, i) => { const rr = wsl.addRow(row); if (i === 0) rr.font = { bold: true }; });
-  for (let i = 0; i < 11; i++) { const c = wsl.getColumn(i + 1); c.width = [12, 11, 9, 18, 40][i] || 15; if (i >= 5) c.numFmt = NUM; }
-  wsl.autoFilter = { from: 'A1', to: 'K1' };
+  for (let i = 0; i < 12; i++) { const c = wsl.getColumn(i + 1); c.width = [12, 11, 9, 18, 40][i] || 15; if (i >= 5) c.numFmt = NUM; }
+  wsl.autoFilter = { from: 'A1', to: 'L1' };
 
   // Notes
   const wsn = wb.addWorksheet(opts.board ? 'Board summaries' : 'Notes & summaries');

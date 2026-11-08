@@ -99,6 +99,20 @@ Each save is a commit in the data repository, so every earlier version of the bo
 
 ---
 
+## Correcting a figure on a statement
+
+If a monthly statement has a typo, you can override it without waiting for a new PDF.
+
+1. Go to **Statements** and click **Correct figures** next to that month.
+2. Type the right amount over the wrong one. You can correct any line's YTD actual, annual budget, prior-year YTD or prior-year budget, and any bank balance.
+3. Add a short reason (for example "Bookkeeper typo, confirmed by email 11/8") and click **Save corrections**.
+
+The bookkeeper's original figure is kept. Totals recalculate from the corrected lines, and corrected cells are marked (and show the original figure on hover) in the brief, the spreadsheet, the Excel workbook and the board view. Your reason appears in the brief's data checks, not on the board view. **Undo** puts the original back.
+
+If you later drop in a fresh PDF for that month, each correction is kept only while the new PDF still shows the old wrong figure. If the bookkeeper has fixed it, the correction is dropped and the app tells you.
+
+---
+
 ## Budgets
 
 The bookkeeper's statements carry a budget column, but it doesn't always match what the board approved, and it can lag behind a mid-year revision. The **Budget** page fixes that.
@@ -148,7 +162,7 @@ A read-only page for board members at `https://lakeside-treasury.github.io/lakes
 | "That repository is public" | The data repository must be private: **Settings → General → Danger Zone → Change visibility**. |
 | "That passphrase doesn't open…" | Passphrases are case-sensitive. If it was recently changed, use the new one. |
 | "The PDF reader didn't load" | The app loads its PDF and Excel tools from a public library site (cdnjs). Check your internet connection and reload. |
-| A statement was saved with a mistake | Delete it on the **Statements** page and drop the correct PDF in again. Replacing a month keeps its notes and summary. |
+| A statement has a wrong figure | Use **Correct figures** on the Statements page (see above), or drop in a corrected PDF. Replacing a month keeps its notes, summary and any corrections that still apply. |
 | Something got deleted by accident | Every save is in the data repository's history (**Commits**). Ask anyone comfortable with GitHub to restore the file from an earlier commit, or restore from a backup file. |
 
 Once a year, use **Handoff & security → Download backup** and keep the file on the school's shared drive.
